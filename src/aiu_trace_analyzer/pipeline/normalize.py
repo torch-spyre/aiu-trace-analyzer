@@ -7,6 +7,7 @@ from sys import float_info
 
 import aiu_trace_analyzer.logger as aiulog
 from aiu_trace_analyzer.types import TraceEvent, GlobalIngestData, TraceWarning
+from aiu_trace_analyzer.dialect import find_dialect_of_event
 from aiu_trace_analyzer.pipeline.context import AbstractContext
 from aiu_trace_analyzer.pipeline.hashqueue import AbstractHashQueueContext
 from aiu_trace_analyzer.pipeline.tools import PipelineContextTool as pct
@@ -290,6 +291,23 @@ class NormalizationContext(AbstractHashQueueContext):
 
         args = event["args"]
         values = get_hw_ts_list(event)
+
+        dialect = find_dialect_of_event(event)
+        if dialect is not None and dialect.get("NAME") == "TORCH":
+            phase = hw_phase(event)
+
+            if phase == HwPhase.DMA_OUT and values[:3] == [0, 0, 0] and values[3] != 0:
+                values[:3] = [values[3]] * 3
+                args["filled_hw_ts"] = [1, 2, 3]
+
+            elif phase == HwPhase.DMA_IN and values[3:] == [0, 0]:
+                if values[2] != 0:
+                    values[3:] = [values[2]] * 2
+                    args["filled_hw_ts"] = [4, 5]
+                elif values[1] != 0:
+                    values[2:] = [values[1]] * 3
+                    args["filled_hw_ts"] = [3, 4, 5]
+
         prev = -(1 << 48)  # set something very small to cover for some negative overflow epochs to happen
         for i, curr in enumerate(values):
             if curr < prev:

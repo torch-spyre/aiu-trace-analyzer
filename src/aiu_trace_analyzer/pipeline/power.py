@@ -240,6 +240,10 @@ class PowerExtractionContext(AbstractHashQueueContext):
         }
 
     def build_input_events(self, event: TraceEvent) -> list[TraceEvent]:
+        # Substituted HW timestamps are not actual power sampling timestamps.
+        if self.power_ts in event["args"].get("filled_hw_ts", []):
+            return []
+
         # orig ts4 power routine drops any events with dur < 0.1, so lets not bother with those
         if self.power_ts == 4 and event["dur"] <= 0.1:
             return []
@@ -248,20 +252,21 @@ class PowerExtractionContext(AbstractHashQueueContext):
         phase = hw_phase(event)
         queue_id = self.queue_hash(event["pid"])
         if self.power_ts == 4 and queue_id not in self.processed_first:
-            # for TS3-based Power, there's no first event in that same sense
-            # The first event for the TS4-based Power can reference the TS3 timestamp
-            # Here we create the first counter in the same TS4-fashion so that the
-            # computation has no special case to deal with
-            first_counter_at_ts3 = self._base_counter(
-                pid=event["pid"],
-                cat=event["name"],
-                counter_value=0.0,   # first event gets power=0.0
-                phase=phase
-            )
-            first_counter_at_ts3["ts"] = get_cycle_ts_as_clock(3, event["args"]["ts_all"])
-            first_counter_at_ts3[TS_CYCLE_KEY] = first_counter_at_ts3["ts"]  # TS4 power is based on ts_all4
-            counters.append(first_counter_at_ts3)
-            self.processed_first[queue_id] = True  # mark this pid-hash as 'initial TS3-event created'
+            self.processed_first[queue_id] = True
+            if 3 not in event["args"].get("filled_hw_ts", []):
+                # for TS3-based Power, there's no first event in that same sense
+                # The first event for the TS4-based Power can reference the TS3 timestamp
+                # Here we create the first counter in the same TS4-fashion so that the
+                # computation has no special case to deal with
+                first_counter_at_ts3 = self._base_counter(
+                    pid=event["pid"],
+                    cat=event["name"],
+                    counter_value=0.0,   # first event gets power=0.0
+                    phase=phase
+                )
+                first_counter_at_ts3["ts"] = get_cycle_ts_as_clock(3, event["args"]["ts_all"])
+                first_counter_at_ts3[TS_CYCLE_KEY] = first_counter_at_ts3["ts"]  # TS4 power is based on ts_all4
+                counters.append(first_counter_at_ts3)
 
         # build the preparation event for the Power computation
         counter = self._base_counter(
