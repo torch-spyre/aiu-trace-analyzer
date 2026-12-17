@@ -13,7 +13,7 @@ from aiu_trace_analyzer.pipeline.hashqueue import AbstractHashQueueContext
 from aiu_trace_analyzer.pipeline.tools import PipelineContextTool as pct
 from aiu_trace_analyzer.hw_data import (
     has_hw_ts, get_hw_ts, get_hw_ts_list, set_hw_ts_list, hw_ts_label, canonicalize_hw_data,
-    HwPhase, hw_phase, hw_ts_span)
+    HwPhase, hw_phase, hw_pipeline, hw_ts_span)
 
 
 class EventStats(object):
@@ -294,33 +294,31 @@ class NormalizationContext(AbstractHashQueueContext):
 
         dialect = find_dialect_of_event(event)
         if dialect is not None and dialect.get("NAME") == "TORCH":
-            phase = hw_phase(event)
+            pipeline = hw_pipeline(event)
+            if pipeline is not None:
+                args["hw_pipeline"] = pipeline
 
-            if phase == HwPhase.DMA_OUT and values[:3] == [0, 0, 0] and values[3] != 0:
-                args["hw_pipeline"] = "DMAO"
+            if pipeline == "DMAO":
                 values[:3] = [values[3]] * 3
                 args["filled_hw_ts"] = [1, 2, 3]
 
-            elif phase == HwPhase.DMA_IN and values[3:] == [0, 0]:
+            elif pipeline == "DMAI":
                 if values[2] != 0:
-                    args["hw_pipeline"] = "DMAI"
                     dma_start = (values[2] - values[0]) % (1 << 32)
                     dma_end = (values[1] - values[0]) % (1 << 32)
-                    if dma_start < dma_end:
-                        args["TS0"] = values[0]
-                        values[0] = values[2]
-                        values[2:] = [values[1]] * 3
-                        args["filled_hw_ts"] = [3, 4, 5]
-                    else:
-                        values[3:] = [values[2]] * 2
-                        args["filled_hw_ts"] = [4, 5]
-                elif values[1] != 0:
-                    args["hw_pipeline"] = "DMAI"
+
+                    if dma_start > dma_end:
+                        self.warnings["ts_seq_err"].update()
+
+                    # TS0 preserves the raw 32-bit queue timestamp without overflow correction.
+                    args["TS0"] = values[0]
+                    values[0] = values[2]
                     values[2:] = [values[1]] * 3
                     args["filled_hw_ts"] = [3, 4, 5]
-
-            elif phase == HwPhase.CMPT_EXEC:
-                args["hw_pipeline"] = "CMPT"
+                elif values[1] != 0:
+                    # Zero TS3 may also represent a genuine counter rollover.
+                    values[2:] = [values[1]] * 3
+                    args["filled_hw_ts"] = [3, 4, 5]
 
         prev = -(1 << 48)  # set something very small to cover for some negative overflow epochs to happen
         for i, curr in enumerate(values):
@@ -336,7 +334,7 @@ class NormalizationContext(AbstractHashQueueContext):
             prev = curr
         set_hw_ts_list(event, values)
 
-        if event["dur"] > self.OVERFLOW_TIME_SPAN_US:
+        if event["dur"] >= self.OVERFLOW_TIME_SPAN_US:
             self.warnings["long_dur"].update()
 
         qid = self.queue_hash(event)

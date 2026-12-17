@@ -11,7 +11,10 @@ from aiu_trace_analyzer.pipeline.normalize import (
     merge_roundtrip_events,
     normalize_phase2
 )
-from aiu_trace_analyzer.pipeline.timesync import cycle_count_to_wallclock
+from aiu_trace_analyzer.pipeline.timesync import (
+    cycle_count_to_wallclock,
+    cycle_count_conversion_cleanup,
+)
 from aiu_trace_analyzer.dialect import InputDialectTORCH
 from aiu_trace_analyzer.types import GlobalIngestData
 
@@ -647,8 +650,11 @@ def test_normalize_preserves_flex_zero_timestamps(
      [1681106018, 1681108072, 1681108072, 1681108072, 1681108072],
      "DMAI", [3, 4, 5], 1681106000),
     ("Memcpy (HtoD)", "gpu_memcpy",
-     [100, 200, 300, 0, 0],
-     [100, 200, 300, 300, 300], "DMAI", [4, 5], None),
+     [100, 200, 200, 0, 0],
+     [200, 200, 200, 200, 200], "DMAI", [3, 4, 5], 100),
+    ("Memcpy (HtoD)", "gpu_memcpy",
+     [100, 100, 100, 0, 0],
+     [100, 100, 100, 100, 100], "DMAI", [3, 4, 5], 100),
     ("Memcpy (HtoD)", "gpu_memcpy",
      [100, 200, 0, 0, 0],
      [100, 200, 200, 200, 200], "DMAI", [3, 4, 5], None),
@@ -770,3 +776,157 @@ def test_normalize_async_dmai_shared_epoch(
             start, end, end, end, end
         ]
         assert event["dur"] == pytest.approx(0.182)
+
+
+def test_normalize_dmai_invalid_order(normalization_ctx, torch_jobhash):
+    event = {
+        "name": "Memcpy (HtoD)",
+        "cat": "gpu_memcpy",
+        "ph": "X",
+        "ts": 100.0,
+        "dur": 1.0,
+        "pid": 0,
+        "tid": 0,
+        "args": {
+            "cycles_ts": [100, 200, 300, 0, 0],
+            "jobhash": torch_jobhash,
+        },
+    }
+
+    args = normalization_ctx.tsx_32bit_local_correction(event)
+
+    assert args["hw_pipeline"] == "DMAI"
+    assert args["TS0"] == 100
+    assert args["cycles_ts"][0] == 300
+    assert args["filled_hw_ts"] == [3, 4, 5]
+    assert normalization_ctx.warnings["ts_seq_err"].has_warning()
+
+
+@pytest.mark.parametrize("epochs, expected_warning", [
+    (0.5, False),
+    (1.0, True),
+    (2.0, True),
+])
+def test_normalize_dmai_long_duration(
+        epochs, expected_warning, normalization_ctx, torch_jobhash):
+    event = {
+        "name": "Memcpy (HtoD)",
+        "cat": "gpu_memcpy",
+        "ph": "X",
+        "ts": 5000000.0,
+        "dur": epochs * normalization_ctx.OVERFLOW_TIME_SPAN_US,
+        "pid": 0,
+        "tid": 0,
+        "args": {
+            "cycles_ts": [100, 300, 118, 0, 0],
+            "jobhash": torch_jobhash,
+        },
+    }
+
+    args = normalization_ctx.tsx_32bit_local_correction(event)
+
+    assert args["hw_pipeline"] == "DMAI"
+    assert args["TS0"] == 100
+    assert normalization_ctx.warnings["long_dur"].has_warning() == expected_warning
+
+
+@pytest.mark.parametrize("wrap_index", [1, 2, 3, 4])
+def test_normalize_compute_pipeline_rollover(
+        wrap_index, normalization_ctx, torch_jobhash):
+    wrap = 1 << 32
+    expected = [wrap + (i - wrap_index) * 10 + 5 for i in range(5)]
+
+    event = {
+        "name": "test_kernel",
+        "cat": "kernel",
+        "ph": "X",
+        "ts": 5000000.0,
+        "dur": 0.01,
+        "pid": 0,
+        "tid": 0,
+        "args": {
+            "cycles_ts": [value % wrap for value in expected],
+            "jobhash": torch_jobhash,
+        },
+    }
+
+    args = normalization_ctx.tsx_32bit_local_correction(event)
+
+    assert args["hw_pipeline"] == "CMPT"
+    assert args["cycles_ts"] == expected
+    assert args["TSxOF"] == f"TS{wrap_index + 1}"
+    assert "TS0" not in args
+    assert "filled_hw_ts" not in args
+
+
+def test_normalization_metadata_cleanup():
+    event = {
+        "args": {
+            "ts_all": [1, 2, 2, 2, 2],
+            "filled_hw_ts": [3, 4, 5],
+            "hw_pipeline": "DMAI",
+            "TS0": 100,
+            "cycles_ts": [118, 200, 200, 200, 200],
+        },
+    }
+
+    assert cycle_count_conversion_cleanup(event, None) == [event]
+    assert event["args"] == {
+        "hw_pipeline": "DMAI",
+        "TS0": 100,
+        "cycles_ts": [118, 200, 200, 200, 200],
+    }
+
+
+def test_normalize_mixed_pipeline_shared_epoch(
+        normalization_ctx, torch_jobhash):
+    wrap = 1 << 32
+    cases = [
+        ("test_kernel", "kernel",
+         [wrap - 1000, wrap - 900, wrap - 800,
+          wrap - 700, wrap - 600],
+         wrap - 800, 100,
+         [wrap - 1000, wrap - 900, wrap - 800,
+          wrap - 700, wrap - 600]),
+        ("Memcpy (HtoD)", "gpu_memcpy",
+         [wrap - 100, wrap + 100, wrap - 82, 0, 0],
+         wrap - 100, 200,
+         [wrap - 82] + [wrap + 100] * 4),
+        ("Memcpy (HtoD)", "gpu_memcpy",
+         [wrap - 16, wrap + 184, wrap + 2, 0, 0],
+         wrap - 16, 200,
+         [wrap + 2] + [wrap + 184] * 4),
+        ("Memcpy (DtoH)", "gpu_memcpy",
+         [0, 0, 0, wrap + 300, wrap + 400],
+         wrap + 300, 100,
+         [wrap + 300] * 4 + [wrap + 400]),
+        ("test_kernel", "kernel",
+         [wrap + 500, wrap + 600, wrap + 700,
+          wrap + 800, wrap + 900],
+         wrap + 700, 100,
+         [wrap + 500, wrap + 600, wrap + 700,
+          wrap + 800, wrap + 900]),
+    ]
+
+    events = []
+    for name, category, values, start, duration, expected in cases:
+        event = {
+            "name": name,
+            "cat": category,
+            "ph": "X",
+            "ts": 1000000.0 + start / 1000,
+            "dur": duration / 1000,
+            "pid": 0,
+            "tid": 0,
+            "args": {
+                "cycles_ts": [v % wrap for v in values],
+                "jobhash": torch_jobhash,
+            },
+        }
+
+        normalization_ctx.tsx_32bit_local_correction(event)
+        events.append((event, expected))
+
+    for event, expected in events:
+        normalization_ctx.tsx_32bit_global_correction(0, event)
+        assert event["args"]["cycles_ts"] == expected
