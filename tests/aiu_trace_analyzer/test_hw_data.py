@@ -296,9 +296,17 @@ def test_hw_pipeline_preserves_annotation():
     assert hw_pipeline(event) == "DMAI"
 
 
-def test_hw_pipeline_flex():
-    event = _phase_event("FLEX", "op DmaI")
-    assert hw_pipeline(event) is None
+@pytest.mark.parametrize("name, values", [
+    ("op DmaI", [100, 200, 300, 400, 500]),
+    ("op DmaI", [100, 300, 118, 0, 0]),
+    ("op DmaO", [0, 0, 0, 400, 500]),
+    ("op Cmpt Prep", [100, 200, 300, 400, 500]),
+    ("op Cmpt Exec", [100, 200, 300, 400, 500]),
+])
+def test_hw_pipeline_flex(name, values):
+    event = _phase_event("FLEX", name)
+    set_hw_ts_list(event, values)
+    assert hw_pipeline(event) == "CMPT"
 
 
 def test_hw_pipeline_without_timestamps():

@@ -638,6 +638,7 @@ def test_normalize_preserves_flex_zero_timestamps(
     assert [args[f"TS{i}"] for i in range(1, 6)] == [
         "0", "0", "0", "400", "500"
     ]
+    assert args["hw_pipeline"] == "CMPT"
     assert "filled_hw_ts" not in args
 
 
@@ -655,9 +656,6 @@ def test_normalize_preserves_flex_zero_timestamps(
     ("Memcpy (HtoD)", "gpu_memcpy",
      [100, 100, 100, 0, 0],
      [100, 100, 100, 100, 100], "DMAI", [3, 4, 5], 100),
-    ("Memcpy (HtoD)", "gpu_memcpy",
-     [100, 200, 0, 0, 0],
-     [100, 200, 200, 200, 200], "DMAI", [3, 4, 5], None),
     ("Memcpy (DtoH)", "gpu_memcpy",
      [0, 0, 0, 400, 500],
      [400, 400, 400, 400, 500], "DMAO", [1, 2, 3], None),
@@ -701,6 +699,8 @@ def test_normalize_torch_hw_pipeline(
       4294967396, 4294967396], "TS2"),
     ([4294967280, 100, 2, 0, 0],
      [2, 100, 100, 100, 100], None),
+    ([4294967280, 100, 0, 0, 0],
+     [0, 100, 100, 100, 100], None),
     ([4294967260, 0, 4294967278, 0, 0],
      [4294967278, 4294967296, 4294967296,
       4294967296, 4294967296], "TS2"),
@@ -729,6 +729,7 @@ def test_normalize_async_dmai_rollover(
     assert args["TS0"] == ts_in[0]
     assert args["filled_hw_ts"] == [3, 4, 5]
     assert args.get("TSxOF") == overflow
+    assert not normalization_ctx.warnings["ts_seq_err"].has_warning()
 
     normalization_ctx.tsx_32bit_global_correction(0, event)
     cycle_count_to_wallclock(
@@ -745,7 +746,7 @@ def test_normalize_async_dmai_shared_epoch(
     wrap = 1 << 32
     events = []
 
-    for queued in (wrap - 1000, wrap - 100, wrap - 16, wrap + 200):
+    for queued in (wrap - 1000, wrap - 100, wrap - 18, wrap - 16, wrap + 200):
         start = queued + 18
         end = queued + 200
         event = {
@@ -778,7 +779,12 @@ def test_normalize_async_dmai_shared_epoch(
         assert event["dur"] == pytest.approx(0.182)
 
 
-def test_normalize_dmai_invalid_order(normalization_ctx, torch_jobhash):
+@pytest.mark.parametrize("ts_in", [
+    [100, 200, 300, 0, 0],
+    [100, 200, 0, 0, 0],
+])
+def test_normalize_dmai_invalid_order(
+        ts_in, normalization_ctx, torch_jobhash):
     event = {
         "name": "Memcpy (HtoD)",
         "cat": "gpu_memcpy",
@@ -788,7 +794,7 @@ def test_normalize_dmai_invalid_order(normalization_ctx, torch_jobhash):
         "pid": 0,
         "tid": 0,
         "args": {
-            "cycles_ts": [100, 200, 300, 0, 0],
+            "cycles_ts": ts_in.copy(),
             "jobhash": torch_jobhash,
         },
     }
@@ -797,7 +803,7 @@ def test_normalize_dmai_invalid_order(normalization_ctx, torch_jobhash):
 
     assert args["hw_pipeline"] == "DMAI"
     assert args["TS0"] == 100
-    assert args["cycles_ts"][0] == 300
+    assert args["cycles_ts"][0] == ts_in[2]
     assert args["filled_hw_ts"] == [3, 4, 5]
     assert normalization_ctx.warnings["ts_seq_err"].has_warning()
 

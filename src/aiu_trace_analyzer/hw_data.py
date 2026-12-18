@@ -264,7 +264,7 @@ def hw_phase(event: TraceEvent, args_key: str = "args") -> Optional[HwPhase]:
 
 
 def hw_pipeline(event: TraceEvent, args_key: str = "args") -> Optional[str]:
-    """Infer the Torch HW pipeline from the event phase and timestamp pattern."""
+    """Infer the HW pipeline from the event phase and timestamp pattern."""
     args, layout = _args_and_layout(event, args_key)
     if layout is None or not layout.has_ts(args):
         return None
@@ -272,11 +272,11 @@ def hw_pipeline(event: TraceEvent, args_key: str = "args") -> Optional[str]:
     if "hw_pipeline" in args:
         return args["hw_pipeline"]
 
-    if layout.dialect.get("NAME") != "TORCH":
-        return None
-
     phase = hw_phase(event, args_key)
     values = get_hw_ts_list(event, args_key)
+
+    if layout.dialect.get("NAME") == "FLEX":
+        return "CMPT" if any(values) and phase is not None else None
 
     if phase == HwPhase.DMA_IN and values[3:] == [0, 0]:
         if any(values[:3]):

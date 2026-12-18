@@ -7,7 +7,6 @@ from sys import float_info
 
 import aiu_trace_analyzer.logger as aiulog
 from aiu_trace_analyzer.types import TraceEvent, GlobalIngestData, TraceWarning
-from aiu_trace_analyzer.dialect import find_dialect_of_event
 from aiu_trace_analyzer.pipeline.context import AbstractContext
 from aiu_trace_analyzer.pipeline.hashqueue import AbstractHashQueueContext
 from aiu_trace_analyzer.pipeline.tools import PipelineContextTool as pct
@@ -292,33 +291,27 @@ class NormalizationContext(AbstractHashQueueContext):
         args = event["args"]
         values = get_hw_ts_list(event)
 
-        dialect = find_dialect_of_event(event)
-        if dialect is not None and dialect.get("NAME") == "TORCH":
-            pipeline = hw_pipeline(event)
-            if pipeline is not None:
-                args["hw_pipeline"] = pipeline
+        pipeline = hw_pipeline(event)
+        if pipeline is not None:
+            args["hw_pipeline"] = pipeline
 
-            if pipeline == "DMAO":
-                values[:3] = [values[3]] * 3
-                args["filled_hw_ts"] = [1, 2, 3]
+        if pipeline == "DMAO":
+            values[:3] = [values[3]] * 3
+            args["filled_hw_ts"] = [1, 2, 3]
 
-            elif pipeline == "DMAI":
-                if values[2] != 0:
-                    dma_start = (values[2] - values[0]) % (1 << 32)
-                    dma_end = (values[1] - values[0]) % (1 << 32)
+        elif pipeline == "DMAI":
+            # Zero TS3 is ambiguous between an unassigned timestamp and rollover.
+            dma_start = (values[2] - values[0]) % (1 << 32)
+            dma_end = (values[1] - values[0]) % (1 << 32)
 
-                    if dma_start > dma_end:
-                        self.warnings["ts_seq_err"].update()
+            if dma_start > dma_end:
+                self.warnings["ts_seq_err"].update()
 
-                    # TS0 preserves the raw 32-bit queue timestamp without overflow correction.
-                    args["TS0"] = values[0]
-                    values[0] = values[2]
-                    values[2:] = [values[1]] * 3
-                    args["filled_hw_ts"] = [3, 4, 5]
-                elif values[1] != 0:
-                    # Zero TS3 may also represent a genuine counter rollover.
-                    values[2:] = [values[1]] * 3
-                    args["filled_hw_ts"] = [3, 4, 5]
+            # TS0 preserves the raw 32-bit queue timestamp without overflow correction.
+            args["TS0"] = values[0]
+            values[0] = values[2]
+            values[2:] = [values[1]] * 3
+            args["filled_hw_ts"] = [3, 4, 5]
 
         prev = -(1 << 48)  # set something very small to cover for some negative overflow epochs to happen
         for i, curr in enumerate(values):
