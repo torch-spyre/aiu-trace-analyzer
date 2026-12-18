@@ -196,8 +196,9 @@ def cycle_count_conversion_cleanup(event: TraceEvent, _: AbstractContext) -> lis
     no need to keep the temporary data in the args argument for the final output
     therefore establishing this function to cleanup previously inserted data
     '''
-    if "args" in event and "ts_all" in event["args"]:
-        event["args"].pop("ts_all")
+    if "args" in event:
+        event["args"].pop("ts_all", None)
+        event["args"].pop("filled_hw_ts", None)
     if "args" in event and "jobhash" in event["args"]:
         jobhash = event["args"].pop("jobhash")
         if "jobname" in event["args"]:

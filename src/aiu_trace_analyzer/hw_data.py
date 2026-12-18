@@ -263,6 +263,35 @@ def hw_phase(event: TraceEvent, args_key: str = "args") -> Optional[HwPhase]:
     return None
 
 
+def hw_pipeline(event: TraceEvent, args_key: str = "args") -> Optional[str]:
+    """Infer the HW pipeline from the event phase and timestamp pattern."""
+    args, layout = _args_and_layout(event, args_key)
+    if layout is None or not layout.has_ts(args):
+        return None
+
+    if "hw_pipeline" in args:
+        return args["hw_pipeline"]
+
+    phase = hw_phase(event, args_key)
+    values = get_hw_ts_list(event, args_key)
+
+    if layout.dialect.get("NAME") == "FLEX":
+        return "CMPT" if any(values) and phase is not None else None
+
+    if phase == HwPhase.DMA_IN and values[3:] == [0, 0]:
+        if any(values[:3]):
+            return "DMAI"
+
+    if phase == HwPhase.DMA_OUT and values[:3] == [0, 0, 0]:
+        if any(values[3:]):
+            return "DMAO"
+
+    if any(values) and phase is not None:
+        return "CMPT"
+
+    return None
+
+
 def hw_ts_span(event: TraceEvent, args_key: str = "args") -> tuple[int, int]:
     '''
     1-based indices (first, last) of the HW timestamps that bound the event's phase, e.g. (3, 4) for CMPT_EXEC;

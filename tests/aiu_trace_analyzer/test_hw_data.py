@@ -17,6 +17,7 @@ from aiu_trace_analyzer.hw_data import (
     canonicalize_hw_data,
     HwPhase,
     hw_phase,
+    hw_pipeline,
     hw_ts_span,
 )
 
@@ -269,3 +270,45 @@ def test_hw_phase_requires_hw_ts(dialect, name):
     event = _phase_event(dialect, name, cat="kernel", with_ts=False)
     assert hw_phase(event) is None
     assert hw_ts_span(event) == (1, HW_TS_COUNT)
+
+
+@pytest.mark.parametrize("name, cat, values, expected", [
+    ("Memcpy (HtoD)", "gpu_memcpy", [100, 300, 118, 0, 0], "DMAI"),
+    ("Memcpy (HtoD)", "gpu_memcpy", [100, 200, 300, 0, 0], "DMAI"),
+    ("Memcpy (HtoD)", "gpu_memcpy", [100, 200, 200, 0, 0], "DMAI"),
+    ("Memcpy (DtoH)", "gpu_memcpy", [0, 0, 0, 400, 500], "DMAO"),
+    ("Memcpy (HtoD)", "gpu_memcpy", [100, 200, 300, 400, 500], "CMPT"),
+    ("Memcpy (DtoH)", "gpu_memcpy", [100, 200, 300, 400, 500], "CMPT"),
+    ("embedding", "kernel", [100, 200, 300, 400, 500], "CMPT"),
+    ("Memcpy (DtoH)", "gpu_memcpy", [0, 0, 0, 0, 0], None),
+])
+def test_hw_pipeline_torch(name, cat, values, expected):
+    event = _phase_event("TORCH", name, cat)
+    set_hw_ts_list(event, values)
+    assert hw_pipeline(event) == expected
+
+
+def test_hw_pipeline_preserves_annotation():
+    event = _phase_event("TORCH", "Memcpy (HtoD)", "gpu_memcpy")
+    event["args"]["hw_pipeline"] = "DMAI"
+    set_hw_ts_list(event, [118, 300, 300, 300, 300])
+
+    assert hw_pipeline(event) == "DMAI"
+
+
+@pytest.mark.parametrize("name, values", [
+    ("op DmaI", [100, 200, 300, 400, 500]),
+    ("op DmaI", [100, 300, 118, 0, 0]),
+    ("op DmaO", [0, 0, 0, 400, 500]),
+    ("op Cmpt Prep", [100, 200, 300, 400, 500]),
+    ("op Cmpt Exec", [100, 200, 300, 400, 500]),
+])
+def test_hw_pipeline_flex(name, values):
+    event = _phase_event("FLEX", name)
+    set_hw_ts_list(event, values)
+    assert hw_pipeline(event) == "CMPT"
+
+
+def test_hw_pipeline_without_timestamps():
+    event = _phase_event("TORCH", "embedding", "kernel", with_ts=False)
+    assert hw_pipeline(event) is None
