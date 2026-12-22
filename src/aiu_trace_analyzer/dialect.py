@@ -235,13 +235,12 @@ class InputDialectTORCH(InputDialect):
 
 
 def get_dialect_of_event(event: TraceEvent) -> Optional[InputDialect]:
-    if "args" not in event:
+    if "args" not in event or not isinstance(event.get("args"), dict):
         return None
     if "jobhash" not in event["args"]:
         print("ERROR: no jobhash in event. You hit a bug in the code.")
         return None
-    return GlobalIngestData.get_dialect(event["args"]["jobhash"])
-
+    return GlobalIngestData.find_dialect(event["args"]["jobhash"])
 
 def find_dialect_of_event(event: TraceEvent, args_key: str = "args") -> Optional[InputDialect]:
     '''
@@ -275,7 +274,7 @@ def is_flex_event(event: TraceEvent) -> bool:
 
 
 def is_category(event: TraceEvent, category: str) -> bool:
-    dialect = get_dialect_of_event(event)
+    dialect = find_dialect_of_event(event)
     if not dialect:
         return False
     classifier = dialect.classifier(category)

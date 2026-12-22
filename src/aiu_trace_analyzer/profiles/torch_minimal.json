@@ -7,6 +7,7 @@
         {"frequency_align_apply": false},
         {"normalize_phase2": true},
         {"remove_ids_from_name": false},
+        {"sdsc_bundle_match": true},
         {"map_tid_to_range": false},
         {"cycle_count_to_wallclock": false},
         {"tighten_hts_by_instr_type": false},
