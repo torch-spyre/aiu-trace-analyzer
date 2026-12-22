@@ -14,6 +14,8 @@ from aiu_trace_analyzer.types import TraceEvent, TraceWarning
 from aiu_trace_analyzer.pipeline.context import AbstractContext
 from aiu_trace_analyzer.pipeline.tools import PipelineContextTool
 from aiu_trace_analyzer.pipeline.barrier import TwoPhaseWithBarrierContext
+from aiu_trace_analyzer.pipeline.sdsc_bundle import SDSCBundles
+from aiu_trace_analyzer.pipeline.sdsc_bundle import read_ideal_cycles
 
 import pandas as pd
 
@@ -650,26 +652,26 @@ class RCUUtilizationContext(AbstractContext, PipelineContextTool):
                     break
 
     def extract_tables_from_inductor_dir(self, inductor_spyre_dir: str):
-        base = pathlib.Path(inductor_spyre_dir) / "inductor-spyre"
         current_table, fprint = self._start_init_table("UNKN")
-        for kernel_dir in sorted(base.iterdir()):
-            if not kernel_dir.is_dir():
-                continue
-            json_path = kernel_dir / "perf" / "ideal_cycles.json"
-            if not json_path.exists():
-                continue
-            kernel_name = kernel_dir.name + _kernel_event_name_postfix
-            with open(json_path) as f:
-                entries = json.load(f)
-            for entry in entries:
-                cycles = entry["ideal_cycles"]
-                category = entry["op_category"]
+
+        def process_sdsc_bundles(sdsc_bundle_dir_names: list[str], with_cache: bool):
+            for sdsc_bundle_dir_name in sdsc_bundle_dir_names:
+                cycles, category = read_ideal_cycles(
+                    sdsc_bundle_dir_name, with_cache
+                )
+                kernel_name = sdsc_bundle_dir_name + _kernel_event_name_postfix
                 fprint.add(kernel_name, cycles * self.cycle_to_clock_factor)
                 if kernel_name not in current_table:
                     if cycles != 0:
                         current_table[kernel_name] = cycles
                 if kernel_name not in self.kernel_cat_map[0]:
                     self.kernel_cat_map[0].add(kernel_name, category)
+
+        process_sdsc_bundles(SDSCBundles.get_sdsc_bundle_dir_names(), with_cache=False)
+        process_sdsc_bundles(
+            SDSCBundles.get_cache_sdsc_bundle_dir_names(), with_cache=True
+        )
+
         self._finish_add_table(fprint, current_table)
 
     @staticmethod
@@ -883,17 +885,54 @@ class MultiRCUUtilizationContext(TwoPhaseWithBarrierContext, PipelineContextTool
             )
         ])
 
-        log_list = compiler_info.split(",")
-        self.multi_log = (len(log_list) > 1)
+        self.rcuctx: dict[int, RCUUtilizationContext] = {}
         self.fingerprints: dict[int, RCUTableFingerprint] = {}   # fingerprints per job/file
+
+        # Check if the compiler_info is a directory or file(s)
+        if compiler_info and os.path.isdir(compiler_info):
+            # If it is a directory and run it for the torch-spyre stack
+            self._parse_torch_spyre_stack(compiler_info, csv_fname, soc_freq, core_freq)
+
+        else:
+            # Otherwise, assume it is a file or a comma-separated list of files and run it for the sendnn stack
+            self._parse_sendnn_stack(compiler_info, csv_fname, soc_freq, core_freq)
+
+    def _parse_torch_spyre_stack(
+        self, compiler_info: str, csv_fname: str, soc_freq: float, core_freq: float
+    ) -> None:
+        self.stack = "torch-spyre"
+        # A single ideal-cycles table (one RCUUtilizationContext) is maintained for all AIUs because all
+        # SDSC bundles are stored in a shared torch inductor cache location. Therefore, rank_factor and rank
+        # are fixed to 0. Every event PID maps to rcuctx[0]. Per-AIU results are still kept apart
+        # by PID in the category tables.
+        self.rank_factor = 0
+        self.rank = 0
+        csv_basename = csv_fname
+
+        self.rcuctx[self.rank] = RCUUtilizationContext(
+            csv_fname=csv_basename,
+            soc_freq=soc_freq,
+            core_freq=core_freq,
+            compiler_info=compiler_info,
+        )
+
+        self.counters = RCUAutopilotRankJobTracker()
+
+    def _parse_sendnn_stack(
+        self, compiler_info: str, csv_fname: str, soc_freq: float, core_freq: float
+    ) -> None:
+        self.stack = "sendnn"
+        log_list = compiler_info.split(",")
+        self.multi_log = len(log_list) > 1
         if self.multi_log:
-            aiulog.log(aiulog.INFO, "UTL: Multi-AIU logs provided. Entries:", len(log_list))
+            aiulog.log(
+                aiulog.INFO, "UTL: Multi-AIU logs provided. Entries:", len(log_list)
+            )
 
         # event rank will be multiplied by this factor to make the key for the correct rcuctx
         # in single-log case: will turn everything into zero, otherwise use event rank
         self.rank_factor = 1 if self.multi_log else 0
 
-        self.rcuctx: dict[int, RCUUtilizationContext] = {}
         for rank, log in enumerate(log_list):
             aiulog.log(aiulog.DEBUG, "UTL: Building kernel table for", rank)
             if self.multi_log:
@@ -904,7 +943,8 @@ class MultiRCUUtilizationContext(TwoPhaseWithBarrierContext, PipelineContextTool
                 csv_fname=csv_basename,
                 soc_freq=soc_freq,
                 core_freq=core_freq,
-                compiler_info=log)
+                compiler_info=log,
+            )
 
         self.counters = RCUAutopilotRankJobTracker()
 
@@ -918,12 +958,18 @@ class MultiRCUUtilizationContext(TwoPhaseWithBarrierContext, PipelineContextTool
         rname = event["name"]
         rank = event["pid"] * self.rank_factor
 
-        if self.rcuctx[rank].autopilot:
-            rname = self._total_cycles_kernel_name
+        if self.stack == "sendnn":
+            if self.rcuctx[rank].autopilot:
+                rname = self._total_cycles_kernel_name
 
-        # if a fn_idx was removed from the event name, we have to bring it back in to match the ideal cycles table entry
-        if "[N]" in rname and "args" in event and "fn_idx" in event["args"]:
-            rname = self._name_converter.sub(str(event["args"]["fn_idx"]), event["name"], count=1)
+            # if a fn_idx was removed from the event name, we have to bring it back in to match the ideal cycles table entry
+            if "[N]" in rname and "args" in event and "fn_idx" in event["args"]:
+                rname = self._name_converter.sub(str(event["args"]["fn_idx"]), event["name"], count=1)
+
+        elif self.stack == "torch-spyre":
+            rname = SDSCBundles.get_sdsc_bundle_event_match_dir(
+                event["args"].get("orig_name", event["name"])
+            ) or event["name"]
 
         if not rname.endswith(_kernel_event_name_postfix):
             rname += _kernel_event_name_postfix
@@ -1016,7 +1062,11 @@ class MultiRCUUtilizationContext(TwoPhaseWithBarrierContext, PipelineContextTool
 
             matching_fprints.sort(key=(lambda x: x[1]), reverse=True)
             job_fprint, similar = matching_fprints[0]
-            if similar < 0.8:
+            if self.stack == "torch-spyre":
+                # A single table covers all bundles of all AIUs so there is no ambiguity to warn about
+                # and the similarity of a single job to that table is not meaningful.
+                pass
+            elif similar < 0.8:
                 # warn about low similarity value
                 self.warnings["uncertain_match"].update({"count": 1, "joblist": [f"{job}:{similar:.2}"]})
             elif len(matching_fprints) > 1 and isclose(similar,

@@ -54,6 +54,7 @@ from aiu_trace_analyzer.pipeline.flex_job_offset import FlexJobOffsetContext
 from aiu_trace_analyzer.pipeline.flow_launch import LaunchFLowContext
 from aiu_trace_analyzer.pipeline.power_stats import PowerStatisticsContext
 from aiu_trace_analyzer.pipeline.categorize import EventCategorizerContext, EventClass, CategoryTrackContext
+from aiu_trace_analyzer.pipeline.sdsc_bundle import SDSCBundleMatchContext
 
 # for reference of the template, you'd do here:
 #       from aiu_trace_analyzer.pipeline.template import MyStructsAndFunctionsForCrossEventContext
@@ -61,6 +62,7 @@ from aiu_trace_analyzer.pipeline.categorize import EventCategorizerContext, Even
 # import the separated processing functions
 from aiu_trace_analyzer.pipeline.sanity import sanity_check
 from aiu_trace_analyzer.pipeline.mappings import map_complete_to_duration, remove_ids_from_name
+from aiu_trace_analyzer.pipeline.sdsc_bundle import sdsc_bundle_match
 from aiu_trace_analyzer.pipeline.normalize import normalize_phase1, normalize_phase2, merge_roundtrip_events
 from aiu_trace_analyzer.pipeline.overlap import (
     detect_partial_overlap_tids,
